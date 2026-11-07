@@ -12,7 +12,7 @@ public:
 
     // Pitch-ratio bounds. 1.0 is no shift. The same ratio on every harmonic is
     // the same shift in cents, so the series moves by an equal musical amount.
-    static constexpr float maxRatio = 1.02f;
+    static constexpr float maxRatio = 1.03f;
     static constexpr float minRatio = 1.0f / maxRatio;
 
     // Maps a nominally [-1, 1] value onto [minRatio, maxRatio], with 0 -> 1.0

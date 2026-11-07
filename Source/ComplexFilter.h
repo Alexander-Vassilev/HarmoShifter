@@ -47,7 +47,7 @@ struct HarmonicBand
     double shiftAmt;
     double bandFrequency;
 
-    void prepare (double fs, double bandFrequency, int maxBlockSize)
+    void prepare (double fs, double bandFrequency, double cutoffHz, int maxBlockSize)
     {
         //this->shiftAmt = shiftAmt;
         this->bandFrequency = bandFrequency;
@@ -57,7 +57,7 @@ struct HarmonicBand
         
         downShifter.setFrequency(bandFrequency);
         upShifter.setFrequency(bandFrequency);
-        lpf.setCutoff(bandFrequency / 2.0);
+        lpf.setCutoff(cutoffHz);
     }
     
     void setDrift (float driftAmt)
@@ -67,12 +67,15 @@ struct HarmonicBand
         upShifter.setFrequency(bandFrequency + driftAmt);
     }
 
-    float processSample (float x)
+    struct Out { float shifted, unshifted; };
+
+    Out processSample (float x)
     {
         const auto d = downShifter.next();                    // ONCE per sample
         const auto z = lpf.process (x * std::conj (d));   // down, then isolate
         const auto u = upShifter.next();                    // ONCE per sample
-        return 2.0f * (z * u).real();                     // up, then back to real
+        return { 2.0f * (z * u).real(),      // up with drift
+                 2.0f * (z * d).real() };    // same band, no drift
     }
 };
 

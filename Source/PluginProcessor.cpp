@@ -92,7 +92,23 @@ void AudioPluginAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     
     for (int ch = 0; ch < numChannels; ch++) {
         for (int k = 0; k < numHarmonics; k++) {
-            bands[ch][k].prepare(sampleRate, f0 * (k + 1), samplesPerBlock);
+            double centre, cutoff;
+
+            if (k < numHarmonics - 1)
+            {
+                centre = f0 * (k + 1);      // one harmonic per band
+                cutoff = f0 / 2.0;          // half the harmonic spacing
+            }
+            else
+            {
+                const auto lo = (numHarmonics - 0.5) * f0;
+                const auto hi = juce::jmin (2.0 * lo, sampleRate * 0.49);
+
+                centre = (lo + hi) * 0.5;
+                cutoff = (hi - lo) * 0.5;
+            }
+
+            bands[ch][k].prepare(sampleRate, centre, cutoff, samplesPerBlock);
         }
     }
     
@@ -106,7 +122,7 @@ void AudioPluginAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     
     filter.prepare(coefs, 2);
     drift.prepare(sampleRate);
-    drift.setRate(3);
+    drift.setRate(6);
 }
 
 void AudioPluginAudioProcessor::releaseResources()
@@ -163,7 +179,7 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     for (int k = 0; k < numHarmonics; ++k)
     {
         const auto ratio   = drift.ratioFor (k + 1);
-        const auto centre  = (k + 1) * f0;
+        const auto centre  = bands[0][k].bandFrequency;
         const auto deltaHz = centre * ((double) ratio - 1.0);
         const auto clamped = (float) juce::jlimit (-f0 * 0.8, f0 * 0.8, deltaHz);
 
@@ -188,13 +204,17 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         juce::ignoreUnused (readChannelData);
         
         for (int i = 0; i < bufferLength; i++) {
-            float out = 0;
+            const auto dry = readChannelData[i];
+            float shifted = 0.0f, unshifted = 0.0f;
             
             for (int k = 0; k < numHarmonics; k++) {
-                out += bands[channel][k].processSample(readChannelData[i]);
+                const auto band = bands[channel][k].processSample (dry);
+                shifted   += band.shifted;
+                unshifted += band.unshifted;
             }
             
-            writeChannelData[i] = out;
+            // everything no band captured passes through untouched
+            writeChannelData[i] = (dry - unshifted) + shifted;
         }
     }
 }
