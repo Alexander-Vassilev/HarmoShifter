@@ -5,10 +5,14 @@
 class ComplexOscillator
 {
 public:
-    void prepare (double sampleRate) { fs = sampleRate; reset(); }
-    void reset()                     { phase = 0.0; }
+    void prepare (double sampleRate) {
+        fs = sampleRate;
+        twoPiOverFs = twoPi / fs;
+        reset();
+    }
+    void reset() { phase = 0.0; }
 
-    void setFrequency (double hz)    { inc = twoPi * hz / fs; }   // phase untouched
+    void setFrequency (double hz) { inc = twoPiOverFs * hz; this->hz = hz; }   // phase untouched
 
     std::complex<float> next()
     {
@@ -19,9 +23,15 @@ public:
         else if (phase < 0.0) phase += twoPi;
         return out;
     }
+    
+    double getFreq() {
+        return hz;
+    }
 
 private:
     static constexpr double twoPi = 6.283185307179586;
+    double twoPiOverFs;
+    double hz;
     double fs = 44100.0, phase = 0.0, inc = 0.0;
 };
 

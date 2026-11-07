@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "ComplexOscillator.h"
 #include "ComplexFilter.h"
+#include "Modulation.h"
 
 //==============================================================================
 class AudioPluginAudioProcessor final : public juce::AudioProcessor
@@ -46,8 +47,13 @@ public:
 
 private:
     //==============================================================================
+    int f0 = 440;
+    static constexpr int numHarmonics = 32;
     static constexpr int numChannels = 2;
-    std::array<HarmonicBand, numChannels> bands;
+    std::array<std::array<HarmonicBand, numHarmonics>, numChannels> bands;
+    Biquad filter;
+    DriftGenerator drift;
+    
     
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioPluginAudioProcessor)
 };

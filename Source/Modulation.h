@@ -1,11 +1,32 @@
 #pragma once
 #include <cstdint>
 #include <cmath>
+#include <array>
+#include <algorithm>
 
 class ValueNoise
 {
 public:
-    explicit ValueNoise (uint32_t s = 0x1234567u) : seed (s) {}
+    ValueNoise() = default;
+    explicit ValueNoise (uint32_t s) : seed (s) {}
+
+    // Pitch-ratio bounds. 1.0 is no shift. The same ratio on every harmonic is
+    // the same shift in cents, so the series moves by an equal musical amount.
+    static constexpr float maxRatio = 1.02f;
+    static constexpr float minRatio = 1.0f / maxRatio;
+
+    // Maps a nominally [-1, 1] value onto [minRatio, maxRatio], with 0 -> 1.0
+    // exactly. Clamps first: Catmull-Rom can overshoot past +/-1.
+    static float toRatio (float n)
+    {
+        n = std::clamp (n, -1.0f, 1.0f);
+
+        return n >= 0.0f ? 1.0f + n * (maxRatio - 1.0f)
+                         : 1.0f + n * (1.0f - minRatio);
+    }
+
+    // Pitch ratio at x, guaranteed inside [minRatio, maxRatio].
+    float ratioAt (double x) const { return toRatio (at (x)); }
 
     float at (double x) const
     {
@@ -34,7 +55,7 @@ private:
                  + t2 * t * (-0.5f * a + 1.5f * b - 1.5f * c + 0.5f * d);
     }
 
-    uint32_t seed;
+    uint32_t seed = 0x1234567u;
 };
 
 class DriftGenerator
@@ -45,15 +66,19 @@ public:
     void advance (int numSamples)      { pos += rate * numSamples / fs; }   // per block
     void reset()                       { pos = 0.0; }
 
-    // cents of drift for harmonic k (1-based)
-    float centsFor (int k) const
+    // Pitch ratio for harmonic k (1-based): multiply the harmonic's frequency
+    // by this. Every harmonic gets the same ratio, hence the same cents.
+    float ratioFor (int k) const
     {
-        return collectiveCents * shared.at (pos)
-             + individualCents * perBand[k % maxBands].at (pos);
+        const auto n = collective * shared.at (pos)
+                     + individual * perBand[k % maxBands].at (pos);
+
+        return ValueNoise::toRatio (n);
     }
 
-    float collectiveCents = 10.0f;   // whole note wobbles together
-    float individualCents = 4.0f;    // partials disagree
+    // Weights in 0..1. Keep the sum <= 1 or the drift flat-tops at the limits.
+    float collective = 0.6f;    // whole note wobbles together
+    float individual = 0.25f;   // partials disagree
 
 private:
     static constexpr int maxBands = 32;

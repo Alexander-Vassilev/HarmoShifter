@@ -90,8 +90,23 @@ void AudioPluginAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     // initialisation that you need..
     juce::ignoreUnused (sampleRate, samplesPerBlock);
     
-    for (int i = 0; i < numChannels; i++)
-        bands[i].prepare(sampleRate, 100, 440, samplesPerBlock);
+    for (int ch = 0; ch < numChannels; ch++) {
+        for (int k = 0; k < numHarmonics; k++) {
+            bands[ch][k].prepare(sampleRate, f0 * (k + 1), samplesPerBlock);
+        }
+    }
+    
+    BiquadCoefficients coefs {
+        .a1 = -1.682821f,
+        .a2 = 0.753531f,
+        .b0 = 0.017678f,
+        .b1 = 0.035355f,
+        .b2 = 0.017678f
+    };
+    
+    filter.prepare(coefs, 2);
+    drift.prepare(sampleRate);
+    drift.setRate(3);
 }
 
 void AudioPluginAudioProcessor::releaseResources()
@@ -143,6 +158,22 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
         buffer.clear (i, 0, buffer.getNumSamples());
     
+    drift.advance(bufferLength);
+    
+    for (int k = 0; k < numHarmonics; ++k)
+    {
+        const auto ratio   = drift.ratioFor (k + 1);
+        const auto centre  = (k + 1) * f0;
+        const auto deltaHz = centre * ((double) ratio - 1.0);
+        const auto clamped = (float) juce::jlimit (-f0 * 0.8, f0 * 0.8, deltaHz);
+
+        //DBG("ratio: " << ratio);
+        //DBG("delta hz: " << clamped);
+        bands[0][k].setDrift (clamped);
+        bands[1][k].setDrift (clamped);
+        //DBG("absolute freq: " << bands[0][k].upShifter.getFreq());
+    }
+    
     // This is the place where you'd normally do the guts of your plugin's
     // audio processing...
     // Make sure to reset the state if your inner loop is processing
@@ -157,7 +188,12 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         juce::ignoreUnused (readChannelData);
         
         for (int i = 0; i < bufferLength; i++) {
-            auto out = bands[channel].processSample(readChannelData[i]);
+            float out = 0;
+            
+            for (int k = 0; k < numHarmonics; k++) {
+                out += bands[channel][k].processSample(readChannelData[i]);
+            }
+            
             writeChannelData[i] = out;
         }
     }

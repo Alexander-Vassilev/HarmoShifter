@@ -44,16 +44,27 @@ struct HarmonicBand
     ComplexOscillator downShifter;
     ComplexOscillator upShifter;
     ComplexLowpass    lpf;
+    double shiftAmt;
+    double bandFrequency;
 
-    void prepare (double fs, double shiftAmt, double bandFrequency, int maxBlockSize)
+    void prepare (double fs, double bandFrequency, int maxBlockSize)
     {
+        //this->shiftAmt = shiftAmt;
+        this->bandFrequency = bandFrequency;
         downShifter.prepare (fs);
         upShifter.prepare (fs);
         lpf.prepare (fs, maxBlockSize);
         
         downShifter.setFrequency(bandFrequency);
-        upShifter.setFrequency(bandFrequency + shiftAmt);
+        upShifter.setFrequency(bandFrequency);
         lpf.setCutoff(bandFrequency / 2.0);
+    }
+    
+    void setDrift (float driftAmt)
+    {
+        //DBG("band freq: " << bandFrequency);
+        //DBG("upshifter set freq: " << bandFrequency * driftAmt);
+        upShifter.setFrequency(bandFrequency + driftAmt);
     }
 
     float processSample (float x)
@@ -63,4 +74,74 @@ struct HarmonicBand
         const auto u = upShifter.next();                    // ONCE per sample
         return 2.0f * (z * u).real();                     // up, then back to real
     }
+};
+
+struct BiquadCoefficients {
+    float a1;
+    float a2;
+    float b0;
+    float b1;
+    float b2;
+};
+
+struct BiquadState {
+    float a1;
+    float a2;
+    float b1;
+    float b2;
+};
+
+class Biquad {
+public:
+    Biquad() = default;
+    
+    Biquad(BiquadCoefficients coefs, int numChannels): coefs(coefs), numChannels(numChannels) {
+        state.resize(numChannels);
+        clearState();
+    }
+    
+    void prepare(BiquadCoefficients coefs, int numChannels) {
+        clearState();
+        this->coefs = coefs;
+        this->numChannels = numChannels;
+        state.resize(numChannels);
+    }
+    
+    void clearState() {
+        coefs.a1 = 0;
+        coefs.a2 = 0;
+        coefs.b1 = 0;
+        coefs.b2 = 0;
+    }
+    
+    void process(juce::AudioBuffer<float>& buffer) {
+        for (int ch = 0; ch < numChannels; ch++) {
+            auto* writeChannelData = buffer.getWritePointer(ch);
+            
+            for (int i = 0; i < buffer.getNumSamples(); i++) {
+                writeChannelData[i] = processSample(writeChannelData[i], ch);
+            }
+        }
+    }
+    
+    float processSample(float sample, int ch) {
+        float feedforward = state[ch].b1 * coefs.b1 + state[ch].b2 * coefs.b2;
+        float feedback = state[ch].a1 * coefs.a1 + state[ch].a2 * coefs.a2;
+        
+        float output = sample * coefs.b0 + feedforward - feedback;
+        
+        state[ch].a2 = state[ch].a1;
+        state[ch].b2 = state[ch].b1;
+        state[ch].a1 = output;
+        state[ch].b1 = sample;
+        
+        //DBG(state[ch].a2);
+        
+        return output;
+    }
+    
+private:
+    int numChannels;
+    BiquadCoefficients coefs;
+    std::vector<BiquadState> state {};
 };
