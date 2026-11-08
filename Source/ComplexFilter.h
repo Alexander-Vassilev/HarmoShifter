@@ -26,6 +26,16 @@ public:
         reB.coefficients = b;  imB.coefficients = b;
     }
 
+    /** Shares pre-made coefficients rather than designing them here. makeLowPass
+        heap-allocates, so with many bands at one cutoff you design once and push
+        the same two pointers into all of them. */
+    void setCoefficients (juce::dsp::IIR::Coefficients<float>::Ptr a,
+                          juce::dsp::IIR::Coefficients<float>::Ptr b)
+    {
+        reA.coefficients = a;  imA.coefficients = a;
+        reB.coefficients = b;  imB.coefficients = b;
+    }
+
     void reset() { reA.reset(); reB.reset(); imA.reset(); imB.reset(); }
 
     std::complex<float> process (std::complex<float> z)
@@ -60,6 +70,21 @@ struct HarmonicBand
         lpf.setCutoff(cutoffHz);
     }
     
+    /** Free to call every block: setFrequency only changes a phase increment, so
+        the oscillators stay continuous and moving a centre cannot click. */
+    void setCentre (double hz)
+    {
+        bandFrequency = hz;
+        downShifter.setFrequency (hz);
+        upShifter.setFrequency (hz);        // setDrift refines this when drift is on
+    }
+
+    void setCoefficients (juce::dsp::IIR::Coefficients<float>::Ptr a,
+                          juce::dsp::IIR::Coefficients<float>::Ptr b)
+    {
+        lpf.setCoefficients (a, b);
+    }
+
     void setDrift (float driftAmt)
     {
         //DBG("band freq: " << bandFrequency);

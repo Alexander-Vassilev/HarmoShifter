@@ -89,20 +89,21 @@ void AudioPluginAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
 {
     // Use this method as the place to do any pre-playback
     // initialisation that you need..
-    juce::ignoreUnused (sampleRate, samplesPerBlock);
-    
+    currentSampleRate = sampleRate;
+    f0AtLastRedesign  = 0.0;        // force the first coefficient design
+
     for (int ch = 0; ch < numChannels; ch++) {
         for (int k = 0; k < numHarmonics; k++) {
             double centre, cutoff;
 
             if (k < numHarmonics - 1)
             {
-                centre = f0 * (k + 1);      // one harmonic per band
-                cutoff = f0 / 2.0;          // half the harmonic spacing
+                centre = f0Smoothed * (k + 1);   // one harmonic per band
+                cutoff = f0Smoothed / 2.0;       // half the harmonic spacing
             }
             else
             {
-                const auto lo = (numHarmonics - 0.5) * f0;
+                const auto lo = (numHarmonics - 0.5) * f0Smoothed;
                 const auto hi = juce::jmin (2.0 * lo, sampleRate * 0.49);
 
                 centre = (lo + hi) * 0.5;
@@ -147,6 +148,8 @@ void AudioPluginAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     setLatencySamples(distLatency);
 
     pitchTracker.prepare(sampleRate, samplesPerBlock);
+
+    updateBandLayout (f0Smoothed);
 }
 
 void AudioPluginAudioProcessor::releaseResources()
@@ -203,6 +206,10 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     if (totalNumInputChannels > 0)
         pitchTracker.pushBlock (buffer.getReadPointer (0), bufferLength);
 
+    // One read of the tracker per block, at the start. No polling, no blocking.
+    updatePitchEstimate (bufferLength);
+    updateBandLayout (f0Smoothed);
+
     drift.advance(bufferLength);
     
     /*for (int k = 0; k < numHarmonics; ++k)
@@ -210,7 +217,7 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         const auto ratio   = drift.ratioFor (k + 1);
         const auto centre  = bands[0][k].bandFrequency;
         const auto deltaHz = centre * ((double) ratio - 1.0);
-        const auto clamped = (float) juce::jlimit (-f0 * 0.8, f0 * 0.8, deltaHz);
+        const auto clamped = (float) juce::jlimit (-f0Smoothed * 0.8, f0Smoothed * 0.8, deltaHz);
 
         //DBG("ratio: " << ratio);
         //DBG("delta hz: " << clamped);
@@ -233,7 +240,7 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // Band-outer rather than sample-outer: Effect::process is block based (its
     // oversampler needs real blocks to filter, and its mix ramps across the block),
     // so a band has to be rendered across the whole buffer before it can be distorted.
-    for (int k = 0; k < numHarmonics; k++)
+    for (int k = 0; k < numActiveBands; k++)
     {
         // Harmonic number is k + 1, so k % 2 == 0 is an odd harmonic. The last band is
         // the high-end group rather than a single harmonic, so it is always kept.
@@ -285,6 +292,131 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             residualDelay.pushSample (ch, out[i] - unshifted[i]);
             out[i] = residualDelay.popSample (ch) + shifted[i];
         }
+    }
+}
+
+//==============================================================================
+void AudioPluginAudioProcessor::updatePitchEstimate (int numSamples)
+{
+    samplesSinceUpdate += numSamples;
+
+    // Nothing new since last time: leave the estimate where it is. The glide below
+    // then advances once per inference (~10 ms) rather than once per block.
+    const auto count = pitchTracker.getUpdateCount();
+
+    if (count == lastUpdateCount)
+        return;
+
+    lastUpdateCount = count;
+
+    const auto elapsedSamples = samplesSinceUpdate;
+    samplesSinceUpdate = 0;
+
+    const auto raw  = (double) pitchTracker.getF0();
+    const auto conf = pitchTracker.getConfidence();
+
+    // No estimate yet, or not confident: hold the last good value. Following the
+    // tracker through a rest is far more audible than being slightly stale.
+    if (raw <= 0.0 || conf < confidenceThreshold)
+    {
+        jumpAgreement = 0;
+        return;
+    }
+
+    const auto centsAway = 1200.0 * std::log2 (raw / f0Smoothed);
+
+    if (std::abs (centsAway) > jumpThresholdCents)
+    {
+        // Either a real note change or a single-frame octave error. Only jump once
+        // successive estimates agree with each other.
+        if (jumpCandidate > 0.0 && std::abs (1200.0 * std::log2 (raw / jumpCandidate)) < 50.0)
+        {
+            ++jumpAgreement;
+        }
+        else
+        {
+            jumpCandidate = raw;
+            jumpAgreement = 1;
+        }
+
+        if (jumpAgreement >= jumpFramesRequired)
+        {
+            f0Smoothed    = raw;
+            jumpAgreement = 0;
+        }
+    }
+    else
+    {
+        jumpAgreement = 0;
+
+        // Glide, capped in cents per second: fast enough for vibrato, too slow to
+        // teleport on a bad frame.
+        const auto maxCents = slewCentsPerSecond * elapsedSamples / currentSampleRate;
+        f0Smoothed *= std::pow (2.0, juce::jlimit (-maxCents, maxCents, centsAway) / 1200.0);
+    }
+}
+
+void AudioPluginAudioProcessor::updateBandLayout (double fundamental)
+{
+    const auto nyquistLimit = currentSampleRate * 0.45;
+
+    numActiveBands = 0;
+
+    for (int k = 0; k < numHarmonics; ++k)
+    {
+        const auto isTail = (k == numHarmonics - 1);
+        double centre;
+
+        if (! isTail)
+        {
+            centre = fundamental * (k + 1);
+        }
+        else
+        {
+            const auto lo = (numHarmonics - 0.5) * fundamental;
+            const auto hi = juce::jmin (2.0 * lo, nyquistLimit);
+            centre = (lo + hi) * 0.5;
+        }
+
+        // A carrier above Nyquist aliases rather than going quiet. If this truncates
+        // before reaching the tail band, the high end just stays in the residual.
+        if (centre >= nyquistLimit)
+            break;
+
+        for (int ch = 0; ch < numChannels; ++ch)
+            bands[ch][k].setCentre (centre);
+
+        ++numActiveBands;
+    }
+
+    // Cutoffs are the expensive half: makeLowPass heap-allocates, so only redesign
+    // when the fundamental has actually moved, and design one set rather than one
+    // per band. Four allocations instead of numHarmonics * numChannels * 2.
+    const auto movedCents = f0AtLastRedesign > 0.0
+                              ? std::abs (1200.0 * std::log2 (fundamental / f0AtLastRedesign))
+                              : 1.0e6;
+
+    if (movedCents > 1.0)
+    {
+        const auto narrowCut = juce::jlimit (10.0, nyquistLimit, fundamental * 0.5);
+        auto nA = juce::dsp::IIR::Coefficients<float>::makeLowPass (currentSampleRate, narrowCut, 0.54119610f);
+        auto nB = juce::dsp::IIR::Coefficients<float>::makeLowPass (currentSampleRate, narrowCut, 1.30656296f);
+
+        const auto lo      = (numHarmonics - 0.5) * fundamental;
+        const auto hi      = juce::jmin (2.0 * lo, nyquistLimit);
+        const auto tailCut = juce::jlimit (10.0, nyquistLimit, (hi - lo) * 0.5);
+        auto tA = juce::dsp::IIR::Coefficients<float>::makeLowPass (currentSampleRate, tailCut, 0.54119610f);
+        auto tB = juce::dsp::IIR::Coefficients<float>::makeLowPass (currentSampleRate, tailCut, 1.30656296f);
+
+        for (int k = 0; k < numActiveBands; ++k)
+        {
+            const auto isTail = (k == numHarmonics - 1);
+
+            for (int ch = 0; ch < numChannels; ++ch)
+                bands[ch][k].setCoefficients (isTail ? tA : nA, isTail ? tB : nB);
+        }
+
+        f0AtLastRedesign = fundamental;
     }
 }
 

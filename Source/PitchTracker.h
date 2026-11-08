@@ -100,6 +100,11 @@ public:
     float getConfidence() const noexcept { return confidence.load (std::memory_order_relaxed); }
     bool  isReady() const noexcept       { return sessionReady.load (std::memory_order_relaxed); }
 
+    /** Increments on every published estimate. Lets a consumer tell a genuinely new
+        estimate from the same one read again - at small buffer sizes the audio thread
+        reads several times per 10 ms hop. */
+    uint32_t getUpdateCount() const noexcept { return updateCount.load (std::memory_order_relaxed); }
+
     /** Samples of model-rate history behind the newest sample, i.e. how far back the
         analysis window reaches. Useful for sizing a latency-compensating delay. */
     static constexpr int windowSamples16k = CrepeSession::frameSize;
@@ -203,6 +208,7 @@ private:
         f0.store (hz, std::memory_order_relaxed);
         confidence.store (conf, std::memory_order_relaxed);
 
+        updateCount.fetch_add (1, std::memory_order_relaxed);
         newSinceLastFrame = 0;
     }
 
@@ -224,6 +230,7 @@ private:
 
     std::atomic<float> f0 { 0.0f }, confidence { 0.0f };
     std::atomic<bool>  sessionReady { false };
+    std::atomic<uint32_t> updateCount { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PitchTracker)
 };

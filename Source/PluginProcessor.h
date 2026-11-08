@@ -49,7 +49,30 @@ public:
 
 private:
     //==============================================================================
-    int f0 = 440;
+    // --- pitch tracking state -------------------------------------------------
+    double f0Smoothed        = 440.0;    // what the bands are actually laid out on
+    double f0AtLastRedesign  = 0.0;      // guards the allocating coefficient redesign
+    double currentSampleRate = 44100.0;
+    int    numActiveBands    = 0;        // Nyquist can cut this below numHarmonics
+
+    // Below this, freeze on the last good value rather than follow the tracker into
+    // noise. Worth measuring: a clear note reads ~0.93 in testing.
+    float  confidenceThreshold = 0.5f;
+
+    // Small moves glide so vibrato tracks; large ones must persist for a few frames
+    // before we jump, which rejects single-frame octave errors without making a
+    // genuine note change crawl.
+    double slewCentsPerSecond = 3000.0;
+    double jumpThresholdCents = 200.0;
+    int    jumpFramesRequired = 3;
+    double jumpCandidate      = 0.0;
+    int    jumpAgreement      = 0;
+
+    // Only advance the estimate on a genuinely new inference. At a 128-sample buffer
+    // the audio thread sees ~4 blocks per 10 ms hop, so counting agreement per block
+    // would let one bad frame satisfy jumpFramesRequired on its own.
+    uint32_t lastUpdateCount  = 0;
+    int      samplesSinceUpdate = 0;
     // 16 narrow bands (harmonics 1-16) plus the high-end group. Needs to be well
     // above 2 for even-harmonic removal to have anything to remove.
     static constexpr int numHarmonics = 17;
@@ -87,5 +110,8 @@ public:
 
 private:
     
+    void updatePitchEstimate (int numSamples);
+    void updateBandLayout (double fundamental);
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioPluginAudioProcessor)
 };
