@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Crepe.h"
 
 //==============================================================================
 AudioPluginAudioProcessor::AudioPluginAudioProcessor()
@@ -123,6 +124,27 @@ void AudioPluginAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     filter.prepare(coefs, 2);
     drift.prepare(sampleRate);
     drift.setRate(6);
+    for (auto& d : dists)
+        d.prepare(sampleRate, samplesPerBlock, numChannels);
+
+    // Every instance has the same config, so they all report the same latency. With
+    // distortion off the bands are not delayed at all, so neither is the residual.
+    distLatency = distortionEnabled ? dists[0].getLatencySamples() : 0;
+
+    bandBuffer.setSize(numChannels, samplesPerBlock, false, false, true);
+    shiftedSum.setSize(numChannels, samplesPerBlock, false, false, true);
+    unshiftedSum.setSize(numChannels, samplesPerBlock, false, false, true);
+
+    const juce::dsp::ProcessSpec spec { sampleRate,
+                                        (juce::uint32) samplesPerBlock,
+                                        (juce::uint32) numChannels };
+
+    residualDelay.setMaximumDelayInSamples(juce::jmax(1, distLatency));
+    residualDelay.prepare(spec);
+    residualDelay.setDelay((float) distLatency);
+    residualDelay.reset();
+
+    setLatencySamples(distLatency);
 }
 
 void AudioPluginAudioProcessor::releaseResources()
@@ -176,7 +198,7 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     
     drift.advance(bufferLength);
     
-    for (int k = 0; k < numHarmonics; ++k)
+    /*for (int k = 0; k < numHarmonics; ++k)
     {
         const auto ratio   = drift.ratioFor (k + 1);
         const auto centre  = bands[0][k].bandFrequency;
@@ -188,7 +210,7 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         bands[0][k].setDrift (clamped);
         bands[1][k].setDrift (clamped);
         //DBG("absolute freq: " << bands[0][k].upShifter.getFreq());
-    }
+    }*/
     
     // This is the place where you'd normally do the guts of your plugin's
     // audio processing...
@@ -196,25 +218,65 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // the samples and the outer loop is handling the channels.
     // Alternatively, you can process the samples with the channels
     // interleaved by keeping the same state.
-    for (int channel = 0; channel < totalNumInputChannels; ++channel)
+    const auto numCh = juce::jmin (totalNumInputChannels, numChannels);
+
+    shiftedSum.clear();
+    unshiftedSum.clear();
+
+    // Band-outer rather than sample-outer: Effect::process is block based (its
+    // oversampler needs real blocks to filter, and its mix ramps across the block),
+    // so a band has to be rendered across the whole buffer before it can be distorted.
+    for (int k = 0; k < numHarmonics; k++)
     {
-        auto* writeChannelData = buffer.getWritePointer (channel);
-        auto* readChannelData = buffer.getReadPointer (channel);
-        juce::ignoreUnused (writeChannelData);
-        juce::ignoreUnused (readChannelData);
-        
-        for (int i = 0; i < bufferLength; i++) {
-            const auto dry = readChannelData[i];
-            float shifted = 0.0f, unshifted = 0.0f;
-            
-            for (int k = 0; k < numHarmonics; k++) {
-                const auto band = bands[channel][k].processSample (dry);
-                shifted   += band.shifted;
-                unshifted += band.unshifted;
+        // Harmonic number is k + 1, so k % 2 == 0 is an odd harmonic. The last band is
+        // the high-end group rather than a single harmonic, so it is always kept.
+        const auto isTailBand = (k == numHarmonics - 1);
+        const auto keepBand   = isTailBand || ! removeEvenHarmonics || (k % 2 == 1);
+
+        for (int ch = 0; ch < numCh; ch++)
+        {
+            const auto* in        = buffer.getReadPointer (ch);
+            auto*       band      = bandBuffer.getWritePointer (ch);
+            auto*       unshifted = unshiftedSum.getWritePointer (ch);
+
+            for (int i = 0; i < bufferLength; i++)
+            {
+                const auto out = bands[ch][k].processSample (in[i]);
+                band[i]       = out.shifted;        // this band alone, drifted
+                unshifted[i] += out.unshifted;      // what to remove from the dry path
             }
-            
-            // everything no band captured passes through untouched
-            writeChannelData[i] = (dry - unshifted) + shifted;
+        }
+
+        // A dropped band was still accumulated into unshiftedSum above, so it is
+        // subtracted out of the dry path and simply never added back. That is the whole
+        // removal - no notch filter, no extra phase distortion.
+        // (Its distortion state goes stale while skipped, which only matters if the
+        // toggle is flipped mid-playback.)
+        if (! keepBand)
+            continue;
+
+        // One distortion per band, fed that band in isolation. It takes both channels
+        // at once, so this is numHarmonics instances, not numHarmonics * numChannels.
+        if (distortionEnabled)
+            dists[k].process (bandBuffer, 0, bufferLength);
+
+        for (int ch = 0; ch < numCh; ch++)
+            shiftedSum.addFrom (ch, 0, bandBuffer, ch, 0, bufferLength);
+    }
+
+    for (int ch = 0; ch < numCh; ch++)
+    {
+        auto*       out       = buffer.getWritePointer (ch);
+        const auto* unshifted = unshiftedSum.getReadPointer (ch);
+        const auto* shifted   = shiftedSum.getReadPointer (ch);
+
+        for (int i = 0; i < bufferLength; i++)
+        {
+            // Everything no band captured passes through, delayed to line up with the
+            // distorted bands. Without the delay the two comb-filter where they
+            // overlap at the band edges.
+            residualDelay.pushSample (ch, out[i] - unshifted[i]);
+            out[i] = residualDelay.popSample (ch) + shifted[i];
         }
     }
 }

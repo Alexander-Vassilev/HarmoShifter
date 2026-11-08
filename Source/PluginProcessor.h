@@ -4,6 +4,7 @@
 #include "ComplexOscillator.h"
 #include "ComplexFilter.h"
 #include "Modulation.h"
+#include "Effects.h"
 
 //==============================================================================
 class AudioPluginAudioProcessor final : public juce::AudioProcessor
@@ -48,12 +49,31 @@ public:
 private:
     //==============================================================================
     int f0 = 440;
-    static constexpr int numHarmonics = 32;
+    // 16 narrow bands (harmonics 1-16) plus the high-end group. Needs to be well
+    // above 2 for even-harmonic removal to have anything to remove.
+    static constexpr int numHarmonics = 17;
     static constexpr int numChannels = 2;
     std::array<std::array<HarmonicBand, numHarmonics>, numChannels> bands;
     Biquad filter;
     DriftGenerator drift;
-    
+    // One per band, each handling both channels.
+    std::array<CustomDistortion, numHarmonics> dists;
+
+    // Scratch for one band at a time, plus the two accumulators.
+    juce::AudioBuffer<float> bandBuffer, shiftedSum, unshiftedSum;
+
+    // The distorted bands come out late by the oversampler's latency, so the
+    // residual is delayed to match and the sum stays phase-aligned.
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> residualDelay;
+    int distLatency = 0;
+
+    // Drops every even harmonic. Only coherent if f0 is actually the fundamental,
+    // which is the point: a mistracked f0 removes arbitrary frequencies instead.
+    bool removeEvenHarmonics = true;
+
+    // A flag rather than a commented-out call, so the reported latency and the
+    // residual delay stay consistent with whether the bands are actually delayed.
+    bool distortionEnabled = false;
     
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioPluginAudioProcessor)
 };

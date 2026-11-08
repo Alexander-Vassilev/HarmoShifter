@@ -38,6 +38,9 @@ set(SourceFiles
         Source/ComplexFilter.h
 	Source/Modulation.h
 	Source/Modulation.cpp
+	Source/Effects.h
+	Source/Effects.cpp
+	Source/Crepe.h
 )
 
 # Change these to your own preferences
@@ -90,3 +93,44 @@ target_link_libraries(${PROJECT_NAME}
         juce::juce_recommended_warning_flags
 )
 
+# ---- CREPE model as embedded binary data ------------------------------------
+# Generates BinaryData::tiny_onnx / tiny_onnxSize, so there is no runtime path
+# to resolve and the model ships inside the plugin.
+juce_add_binary_data(HarmoShifterModels SOURCES models/tiny.onnx)
+target_link_libraries(${PROJECT_NAME} PRIVATE HarmoShifterModels)
+
+# ---- ONNX Runtime (vendored) ------------------------------------------------
+set(ONNXRUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime")
+
+if (APPLE)
+    set(ONNXRUNTIME_LINK "${ONNXRUNTIME_ROOT}/lib/libonnxruntime.dylib")
+elseif (WIN32)
+    set(ONNXRUNTIME_LINK "${ONNXRUNTIME_ROOT}/lib/onnxruntime.lib")   # .lib, not .dll
+endif()
+
+if (NOT EXISTS "${ONNXRUNTIME_LINK}")
+    message(FATAL_ERROR
+        "ONNX Runtime not found at ${ONNXRUNTIME_ROOT}\n"
+        "Download the release for your platform from\n"
+        "  https://github.com/microsoft/onnxruntime/releases\n"
+        "and extract it so that ${ONNXRUNTIME_ROOT}/include and /lib exist.")
+endif()
+
+target_include_directories(${PROJECT_NAME} PRIVATE "${ONNXRUNTIME_ROOT}/include")
+target_link_libraries(${PROJECT_NAME} PRIVATE "${ONNXRUNTIME_LINK}")
+
+# BUILD_RPATH on ${PROJECT_NAME} is a no-op - juce_add_plugin makes it STATIC.
+# The linked binaries are the per-format targets.
+foreach (fmt Standalone VST3 AU)
+    if (TARGET ${PROJECT_NAME}_${fmt})
+        set_target_properties(${PROJECT_NAME}_${fmt} PROPERTIES
+            BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib")
+
+        if (WIN32)   # Windows has no rpath; the DLL must sit beside the binary
+            add_custom_command(TARGET ${PROJECT_NAME}_${fmt} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${ONNXRUNTIME_ROOT}/lib/onnxruntime.dll"
+                        "$<TARGET_FILE_DIR:${PROJECT_NAME}_${fmt}>")
+        endif()
+    endif()
+endforeach()
