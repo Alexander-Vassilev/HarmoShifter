@@ -145,12 +145,15 @@ void AudioPluginAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     residualDelay.reset();
 
     setLatencySamples(distLatency);
+
+    pitchTracker.prepare(sampleRate, samplesPerBlock);
 }
 
 void AudioPluginAudioProcessor::releaseResources()
 {
     // When playback stops, you can use this as an opportunity to free up any
     // spare memory, etc.
+    pitchTracker.releaseResources();
 }
 
 bool AudioPluginAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -196,6 +199,10 @@ void AudioPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
         buffer.clear (i, 0, buffer.getNumSamples());
     
+    // Feed the pitch tracker. Lock-free FIFO write, nothing else.
+    if (totalNumInputChannels > 0)
+        pitchTracker.pushBlock (buffer.getReadPointer (0), bufferLength);
+
     drift.advance(bufferLength);
     
     /*for (int k = 0; k < numHarmonics; ++k)

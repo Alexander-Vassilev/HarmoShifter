@@ -41,6 +41,7 @@ set(SourceFiles
 	Source/Effects.h
 	Source/Effects.cpp
 	Source/Crepe.h
+	Source/PitchTracker.h
 )
 
 # Change these to your own preferences

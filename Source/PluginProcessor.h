@@ -5,6 +5,7 @@
 #include "ComplexFilter.h"
 #include "Modulation.h"
 #include "Effects.h"
+#include "PitchTracker.h"
 
 //==============================================================================
 class AudioPluginAudioProcessor final : public juce::AudioProcessor
@@ -74,6 +75,17 @@ private:
     // A flag rather than a commented-out call, so the reported latency and the
     // residual delay stay consistent with whether the bands are actually delayed.
     bool distortionEnabled = false;
+
+    // Runs CREPE on its own thread. The audio thread only pushes samples into its
+    // lock-free FIFO and reads the published estimate.
+    PitchTracker pitchTracker;
+
+public:
+    float getTrackedF0() const noexcept         { return pitchTracker.getF0(); }
+    float getTrackedConfidence() const noexcept { return pitchTracker.getConfidence(); }
+    bool  isTrackerReady() const noexcept       { return pitchTracker.isReady(); }
+
+private:
     
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioPluginAudioProcessor)
 };
